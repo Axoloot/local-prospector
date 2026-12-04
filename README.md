@@ -121,7 +121,7 @@ All optional.
 ## Development
 
 ```bash
-npm test        # 19 tests with fake websites, fake Overpass and fake register API
+npm test        # 22 tests with fake websites, fake Overpass and fake register API
 npm run dev     # restart on file changes
 ```
 

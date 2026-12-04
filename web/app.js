@@ -4,7 +4,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 const LEAD_TYPES = {
   'no-website': 'No website', 'social-only': 'Social only', broken: 'Broken', 'vibe-coded': 'Vibe coded',
-  outdated: 'Outdated', weak: 'Weak', good: 'Good', pending: 'Not graded yet',
+  outdated: 'Outdated', weak: 'Weak', good: 'Good', chain: 'Chain / big group', pending: 'Not graded yet',
 };
 const HOT = new Set(['no-website', 'social-only', 'broken', 'vibe-coded', 'outdated']);
 const STATUSES = {
@@ -22,7 +22,8 @@ const fmtDate = (d) => new Date(d).toLocaleDateString(undefined, { day: 'numeric
 const outreachCache = new Map();
 
 const color = (type) => getComputedStyle(document.documentElement).getPropertyValue(`--c-${type || 'pending'}`).trim() || '#888';
-const leadTypeOf = (l) => (l.audit?.status === 'done' ? l.audit.leadType : 'pending');
+const leadTypeOf = (l) => (l.chain ? 'chain' : l.audit?.status === 'done' ? l.audit.leadType : 'pending');
+const showChains = () => $('#showChains').checked || $('#filterType').value === 'chain';
 
 const state = { config: null, search: null, leads: [], selected: null, markers: new Map() };
 
@@ -34,6 +35,7 @@ function enqueueAudits(ids, force = false) {
     const l = state.leads.find((x) => x.id === id);
     if (!l || queue.pending.includes(id)) continue;
     if (!force && l.audit && ['done', 'running'].includes(l.audit.status)) continue;
+    if (l.chain && !force) continue; // chains aren't prospects: don't spend PageSpeed quota on them
     l.audit = { status: 'queued' };
     queue.pending.push(id);
   }
@@ -103,6 +105,7 @@ function drawMarkers(leads) {
   state.markers.clear();
   for (const l of leads) {
     const t = leadTypeOf(l);
+    if (l.chain && !showChains()) continue;
     const m = L.circleMarker([l.lat, l.lon], {
       radius: HOT.has(t) ? 8 : 6, weight: 2, color: '#fff', fillColor: color(t), fillOpacity: 0.95,
     }).addTo(map);
@@ -118,6 +121,7 @@ function filtered() {
   const type = $('#filterType').value;
   const status = $('#filterStatus').value;
   return state.leads
+    .filter((l) => !l.chain || showChains())
     .filter((l) => !text || l.name.toLowerCase().includes(text) || (l.category || '').toLowerCase().includes(text))
     .filter((l) => !type || (type === 'hot' ? HOT.has(leadTypeOf(l)) : type === 'new-business' ? l.audit?.newBusiness : type === 'due' ? isDue(l) : type === 'viewed' ? l.shareViews : leadTypeOf(l) === type))
     .filter((l) => !status || l.status === status)
@@ -149,8 +153,9 @@ function renderList() {
   const counts = {};
   for (const l of state.leads) counts[leadTypeOf(l)] = (counts[leadTypeOf(l)] || 0) + 1;
   $('#summary').innerHTML = state.leads.length
-    ? `<span><b>${state.leads.length}</b> businesses</span>` + Object.entries(counts).map(([k, n]) => `<span style="color:${color(k)}"><b>${n}</b> ${esc(LEAD_TYPES[k].toLowerCase())}</span>`).join('')
+    ? `<span><b>${state.leads.length}</b> businesses</span>` + Object.entries(counts).filter(([k]) => k !== 'chain' || showChains()).map(([k, n]) => `<span style="color:${color(k)}"><b>${n}</b> ${esc(LEAD_TYPES[k].toLowerCase())}</span>`).join('')
     : '';
+  if (counts.chain && !showChains()) $('#summary').innerHTML += `<span class="muted">${counts.chain} chains and big groups hidden</span>`;
   $('#auditAll').disabled = !state.leads.length;
   $('#exportCsv').href = state.search ? `/api/export.csv?search=${state.search.id}` : '/api/export.csv';
 }
@@ -159,7 +164,7 @@ $('#list').addEventListener('click', (e) => {
   const li = e.target.closest('li[data-id]');
   if (li) select(li.dataset.id, true);
 });
-for (const id of ['#filterText', '#filterType', '#filterStatus']) $(id).addEventListener('input', renderList);
+for (const id of ['#filterText', '#filterType', '#filterStatus', '#showChains']) $(id).addEventListener('input', () => { renderList(); drawMarkers(state.leads); });
 
 // ---------- detail ----------
 function select(id, pan) {
@@ -195,6 +200,7 @@ function renderDetail(l) {
     <button class="ghost close" id="closeDetail" aria-label="Close">✕</button>
     <h2>${esc(l.name)}</h2>
     <div class="muted">${esc(l.category)} · ${esc([l.address, l.postcode, l.city].filter(Boolean).join(', ') || 'address unknown')}</div>
+    ${l.chain ? `<p class="muted">Chain or large group: ${esc(l.chain)}. Its website is managed by head office, so it is not a prospect.</p>` : ''}
     <div class="hero">${gradeBox(l)}
       <div><div><b>${esc(LEAD_TYPES[leadTypeOf(l)])}</b>${a?.leadScore != null ? ` · lead score ${a.leadScore}/100` : ''}</div>
       <div class="muted">${a?.status === 'done' ? (a.quality != null ? `Website quality ${a.quality}/100` : '') : a?.status === 'error' ? esc(a.error) : 'Audit in progress…'}</div></div>

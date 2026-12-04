@@ -15,6 +15,10 @@ import { llmEnabled } from './lib/llm.js';
 import { toCSV } from './lib/csv.js';
 import { buildOutreach } from './lib/outreach.js';
 import { renderReport } from './lib/report.js';
+import { chainOf } from './lib/chains.js';
+
+// Flag chains on read too, so leads saved before chain detection existed are flagged.
+const annotate = (l) => { const chain = chainOf(l); return chain ? { ...l, chain } : l; };
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'web');
@@ -147,14 +151,14 @@ route('POST', '/api/search', async ({ body }) => {
       warnings.push(`Company register search failed: ${e.message}`);
     }
   }
-  const merged = mergeBusinesses(lists);
+  const merged = mergeBusinesses(lists).map((b) => ({ ...b, chain: chainOf({ ...b, chain: null }) }));
   const leads = await store.upsertLeads(merged);
   const search = {
     id: crypto.randomUUID().slice(0, 8), label: label || q || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
     lat, lon, radius, categories, at: new Date().toISOString(), ids: leads.map((l) => l.id),
   };
   await store.addSearch(search);
-  return { search, leads, warnings };
+  return { search, leads: leads.map(annotate), warnings };
 });
 
 route('GET', '/api/searches', async () => (await store.listSearches()).map(({ ids, ...s }) => ({ ...s, count: ids.length })));
@@ -164,15 +168,15 @@ route('GET', '/api/leads', async ({ url }) => {
   if (sid) {
     const s = await store.getSearch(sid);
     if (!s) throw Object.assign(new Error('Search not found'), { status: 404 });
-    return { search: s, leads: await store.getLeads(s.ids) };
+    return { search: s, leads: (await store.getLeads(s.ids)).map(annotate) };
   }
-  return { leads: await store.listAllLeads() };
+  return { leads: (await store.listAllLeads()).map(annotate) };
 });
 
 route('GET', '/api/leads/:id', async ({ params }) => {
   const l = await store.getLead(decodeURIComponent(params.id));
   if (!l) throw Object.assign(new Error('Lead not found'), { status: 404 });
-  return l;
+  return annotate(l);
 });
 
 const STATUSES = ['new', 'to-call', 'contacted', 'interested', 'meeting', 'won', 'not-interested', 'do-not-contact'];
@@ -204,7 +208,7 @@ route('PATCH', '/api/leads/:id', async ({ params, body }) => {
   return store.updateLead(id, patch);
 });
 
-route('POST', '/api/leads/:id/audit', ({ params }) => runAudit(decodeURIComponent(params.id)));
+route('POST', '/api/leads/:id/audit', async ({ params }) => annotate(await runAudit(decodeURIComponent(params.id))));
 
 route('POST', '/api/leads/:id/pitch', async ({ params }) => {
   const id = decodeURIComponent(params.id);
