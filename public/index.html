@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Local Prospector</title>
+  <link rel="stylesheet" href="/vendor/leaflet.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Local Prospector</div>
+    <form id="searchForm" class="search" autocomplete="off">
+      <input id="q" name="q" placeholder="Town, postcode or address (e.g. Annecy, 69003)" required>
+      <select id="radius" title="Search radius">
+        <option value="500">500 m</option>
+        <option value="1000">1 km</option>
+        <option value="1500" selected>1.5 km</option>
+        <option value="3000">3 km</option>
+        <option value="5000">5 km</option>
+        <option value="10000">10 km</option>
+      </select>
+      <details class="cats">
+        <summary id="catSummary">All categories</summary>
+        <div id="catList" class="cat-list"></div>
+      </details>
+      <label class="chk" id="sireneToggle" hidden title="Add businesses from the French company register (SIRENE)"><input type="checkbox" id="useSirene"> + Company register</label>
+      <label class="chk" id="googleToggle" hidden title="Google Places API (billed by Google beyond the free monthly cap)"><input type="checkbox" id="useGoogle"> + Google</label>
+      <button type="submit" id="searchBtn">Search</button>
+    </form>
+    <select id="history" title="Previous searches"><option value="">Previous searches…</option></select>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main class="layout">
+    <section class="side">
+      <div class="toolbar">
+        <input id="filterText" placeholder="Filter by name…">
+        <select id="filterType">
+          <option value="">All leads</option>
+          <option value="hot">Best leads (no site, broken, vibe coded, outdated)</option>
+          <option value="no-website">No website</option>
+          <option value="social-only">Social page only</option>
+          <option value="broken">Broken / parked</option>
+          <option value="vibe-coded">Vibe coded</option>
+          <option value="outdated">Outdated</option>
+          <option value="weak">Weak</option>
+          <option value="good">Good</option>
+          <option value="new-business">New businesses (&lt; 18 months)</option>
+        </select>
+        <select id="filterStatus"></select>
+      </div>
+      <div class="summary" id="summary"></div>
+      <ol id="list" class="list"></ol>
+      <div class="empty" id="empty">
+        <h2>Find businesses that need a new website</h2>
+        <p>Type a town or postcode above. Businesses come from OpenStreetMap, then each website is graded on type, last update, Lighthouse, modern basics and a vibe-coded check.</p>
+      </div>
+    </section>
+    <section class="mapwrap"><div id="map"></div>
+      <div class="legend" id="legend"></div>
+    </section>
+    <aside id="detail" class="detail" hidden></aside>
+  </main>
+
+  <div id="prompter" class="prompter" hidden></div>
+
+  <footer class="foot">
+    <span id="queueInfo"></span>
+    <span class="spacer"></span>
+    <button id="auditAll" class="ghost" disabled>Audit all</button>
+    <a id="exportCsv" class="ghost btn" href="/api/export.csv">Export CSV</a>
+    <span class="muted">Map data © OpenStreetMap contributors</span>
+  </footer>
+
+  <script src="/vendor/leaflet.js"></script>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
