@@ -12,11 +12,10 @@ import { mergeBusinesses } from './lib/merge.js';
 import { auditBusiness } from './lib/grader/index.js';
 import { buildPitch, me } from './lib/pitch.js';
 import { llmEnabled } from './lib/llm.js';
-import { createQueue } from './lib/queue.js';
 import { toCSV } from './lib/csv.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const PUBLIC = path.join(ROOT, 'public');
+const PUBLIC = path.join(ROOT, 'web');
 const PORT = Number(process.env.PORT || 3000);
 
 // One query per category when Google Places is enabled (each page of 20 results is billed).
@@ -25,32 +24,20 @@ const GOOGLE_QUERIES = {
   health: 'cabinet médical kiné', services: 'cabinet agence', tourism: 'hôtel chambre d\'hôtes', auto: 'garage automobile',
 };
 
-store.load();
-
-const auditQueue = createQueue(async (id) => {
-  const lead = store.getLead(id);
-  if (!lead) return;
-  store.updateLead(id, { audit: { status: 'running' } });
+// Audits run one per request (the browser runs ~3 at a time). This works the same on a
+// laptop and on serverless hosts like Vercel, where nothing may keep running after a response.
+async function runAudit(id) {
+  const lead = await store.getLead(id);
+  if (!lead) throw Object.assign(new Error('Lead not found'), { status: 404 });
+  let audit;
   try {
-    const audit = await auditBusiness(lead);
-    const patch = { audit };
-    if (audit.guessedWebsite) Object.assign(patch, { website: audit.guessedWebsite, websiteGuessed: true });
-    store.updateLead(id, patch);
+    audit = await auditBusiness(lead);
   } catch (e) {
-    store.updateLead(id, { audit: { status: 'error', error: e.message } });
+    audit = { status: 'error', error: e.message };
   }
-}, Number(process.env.AUDIT_CONCURRENCY || 3));
-
-function queueAudit(ids, force = false) {
-  let n = 0;
-  for (const id of ids) {
-    const l = store.getLead(id);
-    if (!l) continue;
-    if (!force && l.audit && ['done', 'queued', 'running'].includes(l.audit.status)) continue;
-    store.updateLead(id, { audit: { status: 'queued' } });
-    if (auditQueue.push(id)) n++;
-  }
-  return n;
+  const patch = { audit };
+  if (audit.guessedWebsite) Object.assign(patch, { website: audit.guessedWebsite, websiteGuessed: true });
+  return store.updateLead(id, patch);
 }
 
 // ---------- HTTP helpers ----------
@@ -84,6 +71,8 @@ const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`), handler });
 
 route('GET', '/api/config', () => ({
+  storage: store.backend,
+  serverless: !!process.env.VERCEL,
   sirene: (process.env.COUNTRY_CODES ?? 'fr') === 'fr',
   categories: Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])),
   google: googleEnabled(),
@@ -100,7 +89,7 @@ route('GET', '/api/geocode', async ({ url }) => {
 });
 
 route('POST', '/api/search', async ({ body }) => {
-  let { q, lat, lon, label, radius = 1500, categories = [], useGoogle = false, useSirene = false, autoAudit = true } = body;
+  let { q, lat, lon, label, radius = 1500, categories = [], useGoogle = false, useSirene = false } = body;
   radius = Math.max(200, Math.min(Number(radius) || 1500, 15000));
   if ((lat == null || lon == null) && q) {
     const [hit] = await geocode(q);
@@ -127,38 +116,37 @@ route('POST', '/api/search', async ({ body }) => {
     }
   }
   const merged = mergeBusinesses(lists);
-  const leads = merged.map((b) => store.upsertLead(b));
+  const leads = await store.upsertLeads(merged);
   const search = {
     id: crypto.randomUUID().slice(0, 8), label: label || q || `${lat.toFixed(4)}, ${lon.toFixed(4)}`,
     lat, lon, radius, categories, at: new Date().toISOString(), ids: leads.map((l) => l.id),
   };
-  store.addSearch(search);
-  if (autoAudit) queueAudit(search.ids);
-  return { search, leads: store.listLeads(search.ids), warnings };
+  await store.addSearch(search);
+  return { search, leads, warnings };
 });
 
-route('GET', '/api/searches', () => store.listSearches().map(({ ids, ...s }) => ({ ...s, count: ids.length })));
+route('GET', '/api/searches', async () => (await store.listSearches()).map(({ ids, ...s }) => ({ ...s, count: ids.length })));
 
-route('GET', '/api/leads', ({ url }) => {
+route('GET', '/api/leads', async ({ url }) => {
   const sid = url.searchParams.get('search');
   if (sid) {
-    const s = store.getSearch(sid);
+    const s = await store.getSearch(sid);
     if (!s) throw Object.assign(new Error('Search not found'), { status: 404 });
-    return { search: s, leads: store.listLeads(s.ids), queue: auditQueue.size() };
+    return { search: s, leads: await store.getLeads(s.ids) };
   }
-  return { leads: store.listLeads(), queue: auditQueue.size() };
+  return { leads: await store.listAllLeads() };
 });
 
-route('GET', '/api/leads/:id', ({ params }) => {
-  const l = store.getLead(decodeURIComponent(params.id));
+route('GET', '/api/leads/:id', async ({ params }) => {
+  const l = await store.getLead(decodeURIComponent(params.id));
   if (!l) throw Object.assign(new Error('Lead not found'), { status: 404 });
   return l;
 });
 
 const STATUSES = ['new', 'to-call', 'contacted', 'interested', 'meeting', 'won', 'not-interested', 'do-not-contact'];
-route('PATCH', '/api/leads/:id', ({ params, body }) => {
+route('PATCH', '/api/leads/:id', async ({ params, body }) => {
   const id = decodeURIComponent(params.id);
-  const l = store.getLead(id);
+  const l = await store.getLead(id);
   if (!l) throw Object.assign(new Error('Lead not found'), { status: 404 });
   const patch = {};
   if (body.status != null) {
@@ -170,36 +158,57 @@ route('PATCH', '/api/leads/:id', ({ params, body }) => {
   for (const k of ['website', 'email', 'phone']) {
     if (body[k] !== undefined) patch[k] = body[k] ? String(body[k]).trim() : null;
   }
-  if ('website' in patch && patch.website !== l.website) patch.audit = null;
+  if ('website' in patch && patch.website !== l.website) Object.assign(patch, { audit: null, websiteGuessed: false });
   // "Do not contact": wipe personal contact details we no longer need (RGPD objection).
   if (patch.status === 'do-not-contact') Object.assign(patch, { email: null, phone: null, notes: 'Asked not to be contacted', pitch: null });
-  const updated = store.updateLead(id, patch);
-  if ('website' in patch) queueAudit([id], true);
-  return updated;
+  return store.updateLead(id, patch);
 });
 
-route('POST', '/api/audit', ({ body }) => ({ queued: queueAudit(body.ids || [], !!body.force) }));
+route('POST', '/api/leads/:id/audit', ({ params }) => runAudit(decodeURIComponent(params.id)));
 
 route('POST', '/api/leads/:id/pitch', async ({ params }) => {
   const id = decodeURIComponent(params.id);
-  const lead = store.getLead(id);
+  const lead = await store.getLead(id);
   if (!lead) throw Object.assign(new Error('Lead not found'), { status: 404 });
   const pitch = await buildPitch({ lead, audit: lead.audit?.status === 'done' ? lead.audit : null });
   pitch.createdAt = new Date().toISOString();
-  store.updateLead(id, { pitch });
+  await store.updateLead(id, { pitch });
   return pitch;
 });
 
-route('GET', '/api/export.csv', ({ url }) => {
+route('GET', '/api/export.csv', async ({ url }) => {
   const sid = url.searchParams.get('search');
-  const s = sid && store.getSearch(sid);
-  const leads = s ? store.listLeads(s.ids) : store.listLeads();
+  const s = sid && await store.getSearch(sid);
+  const leads = s ? await store.getLeads(s.ids) : await store.listAllLeads();
   return { __csv: toCSV(leads.filter((l) => l.status !== 'do-not-contact')) };
 });
 
+// ---------- password protection ----------
+// Set APP_PASSWORD to protect the whole app (browser login prompt). Required in production,
+// so a public deployment can't be used by strangers to burn your API quotas or read your leads.
+const APP_USER = process.env.APP_USER || 'admin';
+const APP_PASSWORD = process.env.APP_PASSWORD || '';
+
+export function authorized(req) {
+  if (!APP_PASSWORD) return true;
+  const [scheme, value] = (req.headers.authorization || '').split(' ');
+  if (scheme !== 'Basic' || !value) return false;
+  const [user, ...rest] = Buffer.from(value, 'base64').toString().split(':');
+  const a = Buffer.from(`${user}:${rest.join(':')}`);
+  const b = Buffer.from(`${APP_USER}:${APP_PASSWORD}`);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 // ---------- server ----------
-export const server = http.createServer(async (req, res) => {
+export async function handler(req, res) {
   const url = new URL(req.url, 'http://localhost');
+  if (process.env.VERCEL && !APP_PASSWORD) {
+    return send(res, 503, 'Set the APP_PASSWORD environment variable in Vercel, then redeploy. Without it, anyone could use this app.', 'text/plain; charset=utf-8');
+  }
+  if (!authorized(req)) {
+    res.writeHead(401, { 'www-authenticate': 'Basic realm="Local Prospector", charset="UTF-8"', 'content-type': 'text/plain' });
+    return res.end('Password required');
+  }
   if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname);
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));
   if (!r) return send(res, 404, { error: 'Not found' });
@@ -216,11 +225,17 @@ export const server = http.createServer(async (req, res) => {
     if (!e.status) console.error(e);
     send(res, e.status || 500, { error: e.message });
   }
-});
+}
+
+export const server = http.createServer(handler);
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  server.listen(PORT, () => {
-    console.log(`Local Prospector running on http://localhost:${PORT}`);
+  if (process.env.NODE_ENV === 'production' && !APP_PASSWORD) {
+    console.error('Refusing to start: set APP_PASSWORD when NODE_ENV=production (the app would be open to anyone).');
+    process.exit(1);
+  }
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Local Prospector running on http://localhost:${PORT}${APP_PASSWORD ? ' (password protected)' : ''}`);
     console.log(`  Google Places: ${googleEnabled() ? 'on' : 'off (OpenStreetMap only)'} · PageSpeed key: ${process.env.PAGESPEED_API_KEY ? 'yes' : 'no (rate-limited)'} · Claude: ${llmEnabled() ? 'on' : 'off (template pitches)'}`);
   });
   const stop = () => { store.flush(); process.exit(0); };

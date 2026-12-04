@@ -16,8 +16,30 @@ cp .env.example .env      # optional, see "Keys" below
 npm start
 ```
 
+Set `APP_PASSWORD` in `.env` if other people can reach your computer on the network.
+
 Open http://localhost:3000, type a place (for example `Annecy` or `69003`), choose a radius and categories, and search.
-Grading runs in the background, about 3 sites at a time.
+Grading starts right away, 3 sites at a time, while you browse the list.
+
+## Deploy on Vercel
+
+The app runs on Vercel as one serverless function (`api/index.js`), which serves both the pages and the API so the
+password covers everything. Each website audit is its own request, run 3 at a time by the browser.
+
+1. **Import the repo:** [vercel.com/new](https://vercel.com/new) → pick this repository → Framework preset "Other",
+   no build command. Don't deploy yet if it asks; it will refuse to run without a password anyway.
+2. **Add a database:** in the project, Storage → Marketplace → **Upstash for Redis** (free tier) → connect it to the
+   project. That sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Without it, leads are kept in `/tmp` and lost often.
+3. **Environment variables** (Settings → Environment Variables):
+   - `APP_PASSWORD` (required): the browser asks for it. The user name is `admin` unless you set `APP_USER`.
+   - `PAGESPEED_API_KEY` (recommended), and optionally `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `MY_NAME`, `MY_CITY`, `MY_PHONE`.
+4. **Deploy** (or Redeploy after changing variables).
+
+Notes:
+- Keys live only in Vercel's environment variables, never in the repo. Anyone with the password can spend your
+  PageSpeed, Claude and Google quotas, so share it carefully.
+- Vercel's free Hobby plan is for personal, non-commercial use. Prospecting for your business may need the Pro plan.
+- Functions may run up to 300 seconds, which covers a big OpenStreetMap search and a slow site audit.
 
 ## What you get
 
@@ -86,13 +108,13 @@ All optional.
 ## Development
 
 ```bash
-npm test        # 15 tests with fake websites, fake Overpass and fake register API
+npm test        # 17 tests with fake websites, fake Overpass and fake register API
 npm run dev     # restart on file changes
 ```
 
-Code map: `server.js` (API and static files), `lib/sources/` (OSM, Google, SIRENE), `lib/grader/` (one file per
-criterion plus `guess.js` for domain guessing), `lib/pitch.js` and `lib/llm.js` (scripts), `public/` (UI, Leaflet map).
-Data is stored in `data/leads.json`.
+Code map: `server.js` (API, password check and static files), `api/index.js` (Vercel entry), `lib/sources/` (OSM, Google, SIRENE), `lib/grader/` (one file per
+criterion plus `guess.js` for domain guessing), `lib/pitch.js` and `lib/llm.js` (scripts), `web/` (UI, Leaflet map).
+Data is stored in `data/leads.json` locally, or in Redis (Upstash) when `KV_REST_API_URL` and `KV_REST_API_TOKEN` are set.
 
 ## Ideas for next versions
 

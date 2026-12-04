@@ -35,7 +35,7 @@ before(async () => {
   await new Promise((r) => overpass.listen(0, r));
   Object.assign(process.env, {
     OVERPASS_URL: `http://127.0.0.1:${overpass.address().port}/api/interpreter`,
-    DATA_FILE: path.join(tmp, 'leads.json'), PAGESPEED_DISABLED: '1', WAYBACK_DISABLED: '1', GUESS_WEBSITES: '0', MY_NAME: 'Axo',
+    DATA_FILE: path.join(tmp, 'leads.json'), PAGESPEED_DISABLED: '1', WAYBACK_DISABLED: '1', GUESS_WEBSITES: '0', MY_NAME: 'Camille',
   });
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.GOOGLE_PLACES_API_KEY;
@@ -57,12 +57,14 @@ test('search, grade, pitch and export', async () => {
   assert.match(lastQuery, /around:1000,45.9,6.12/);
   assert.match(lastQuery, /"amenity"~/);
 
-  let leads;
-  for (let i = 0; i < 50; i++) {
-    ({ body: { leads } } = await j(`/api/leads?search=${body.search.id}`));
-    if (leads.every((l) => l.audit?.status === 'done')) break;
-    await new Promise((r) => setTimeout(r, 200));
+  const leads = [];
+  for (const l of body.leads) {
+    const r = await j(`/api/leads/${encodeURIComponent(l.id)}/audit`, { method: 'POST', body: '{}' });
+    assert.equal(r.status, 200);
+    leads.push(r.body);
   }
+  const reloaded = await j(`/api/leads?search=${body.search.id}`);
+  assert.ok(reloaded.body.leads.every((l) => l.audit?.status === 'done'), 'audits are saved');
   const by = Object.fromEntries(leads.map((l) => [l.name, l.audit]));
   assert.equal(by['Boulangerie Martin'].leadType, 'outdated');
   assert.equal(by['Glow Studio'].leadType, 'vibe-coded');
@@ -73,7 +75,7 @@ test('search, grade, pitch and export', async () => {
   const id = leads.find((l) => l.name === 'Boulangerie Martin').id;
   const pitch = await j(`/api/leads/${encodeURIComponent(id)}/pitch`, { method: 'POST', body: '{}' });
   assert.equal(pitch.body.source, 'template');
-  assert.match(pitch.body.opener, /Axo/);
+  assert.match(pitch.body.opener, /Camille/);
   assert.match(pitch.body.email.body, /STOP/);
 
   const upd = await j(`/api/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status: 'contacted', notes: 'Rappeler mardi' }) });

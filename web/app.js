@@ -18,7 +18,57 @@ const CRITERIA = [
 const color = (type) => getComputedStyle(document.documentElement).getPropertyValue(`--c-${type || 'pending'}`).trim() || '#888';
 const leadTypeOf = (l) => (l.audit?.status === 'done' ? l.audit.leadType : 'pending');
 
-const state = { config: null, search: null, leads: [], selected: null, markers: new Map(), poll: null };
+const state = { config: null, search: null, leads: [], selected: null, markers: new Map() };
+
+// ---------- audit queue (runs in the browser, 3 sites at a time) ----------
+const queue = { pending: [], running: 0, concurrency: 3, timer: null };
+
+function enqueueAudits(ids, force = false) {
+  for (const id of ids) {
+    const l = state.leads.find((x) => x.id === id);
+    if (!l || queue.pending.includes(id)) continue;
+    if (!force && l.audit && ['done', 'running'].includes(l.audit.status)) continue;
+    l.audit = { status: 'queued' };
+    queue.pending.push(id);
+  }
+  pump();
+  redrawSoon();
+}
+
+function pump() {
+  while (queue.running < queue.concurrency && queue.pending.length) {
+    const id = queue.pending.shift();
+    const l = state.leads.find((x) => x.id === id);
+    if (!l) continue;
+    queue.running++;
+    l.audit = { status: 'running' };
+    api(`/api/leads/${encodeURIComponent(id)}/audit`, { method: 'POST', body: '{}' })
+      .then((updated) => replaceLead(updated))
+      .catch((e) => { l.audit = { status: 'error', error: e.message }; })
+      .finally(() => { queue.running--; pump(); redrawSoon(); });
+  }
+  const left = queue.pending.length + queue.running;
+  $('#queueInfo').innerHTML = left ? `<span class="spinner"></span> Grading websites… ${left} left` : '';
+}
+
+function replaceLead(updated) {
+  const i = state.leads.findIndex((x) => x.id === updated.id);
+  if (i >= 0) state.leads[i] = updated;
+}
+
+// Batch redraws while many audits finish.
+function redrawSoon() {
+  clearTimeout(queue.timer);
+  queue.timer = setTimeout(() => {
+    drawMarkers(state.leads);
+    renderList();
+    if (state.selected) {
+      const l = state.leads.find((x) => x.id === state.selected);
+      const active = document.activeElement;
+      if (l && !(active && $('#detail').contains(active) && ['TEXTAREA', 'INPUT', 'SELECT'].includes(active.tagName))) renderDetail(l);
+    }
+  }, 150);
+}
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', ...(opts.headers || {}) } });
@@ -171,7 +221,7 @@ function renderDetail(l) {
   $('#status').onchange = (e) => patch(l.id, { status: e.target.value });
   $('#notes').onchange = (e) => patch(l.id, { notes: e.target.value });
   $('#saveWebsite').onclick = () => patch(l.id, { website: $('#websiteInput').value.trim() || null });
-  $('#reaudit').onclick = async () => { await api('/api/audit', { method: 'POST', body: JSON.stringify({ ids: [l.id], force: true }) }); refresh(); };
+  $('#reaudit').onclick = () => enqueueAudits([l.id], true);
   $('#pitchBtn').onclick = () => makePitch(l);
   if ($('#openPitch')) $('#openPitch').onclick = () => showPrompter(l, l.pitch);
 }
@@ -179,12 +229,11 @@ function renderDetail(l) {
 async function patch(id, body) {
   try {
     const updated = await api(`/api/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
-    const i = state.leads.findIndex((x) => x.id === id);
-    state.leads[i] = updated;
+    replaceLead(updated);
     drawMarkers(state.leads);
     renderList();
     if (state.selected === id) renderDetail(updated);
-    if ('website' in body) startPolling();
+    if ('website' in body) enqueueAudits([id], true);
   } catch (e) { banner(e.message); }
 }
 
@@ -287,39 +336,11 @@ function showSearch(search, leads, fit) {
   drawMarkers(leads);
   renderList();
   try { localStorage.setItem('lastSearch', search.id); } catch { /* private mode */ }
-  startPolling();
+  queue.pending = [];
+  enqueueAudits(leads.map((l) => l.id));
 }
 
-async function refresh() {
-  if (!state.search) return;
-  const out = await api(`/api/leads?search=${state.search.id}`);
-  state.leads = out.leads;
-  drawMarkers(state.leads);
-  renderList();
-  if (state.selected) {
-    const l = state.leads.find((x) => x.id === state.selected);
-    const active = document.activeElement;
-    // Don't redraw the panel while the user is typing in it.
-    if (l && !(active && $('#detail').contains(active) && ['TEXTAREA', 'INPUT'].includes(active.tagName))) renderDetail(l);
-  }
-  $('#queueInfo').innerHTML = out.queue ? `<span class="spinner"></span> Grading websites… ${out.queue} left` : '';
-  return out.queue;
-}
-
-function startPolling() {
-  clearInterval(state.poll);
-  state.poll = setInterval(async () => {
-    try {
-      const q = await refresh();
-      if (!q) clearInterval(state.poll);
-    } catch { /* server restarting */ }
-  }, 3000);
-}
-
-$('#auditAll').onclick = async () => {
-  await api('/api/audit', { method: 'POST', body: JSON.stringify({ ids: state.leads.map((l) => l.id) }) });
-  startPolling();
-};
+$('#auditAll').onclick = () => enqueueAudits(state.leads.filter((l) => l.audit?.status !== 'done').map((l) => l.id));
 
 async function loadHistory() {
   const list = await api('/api/searches');
@@ -346,6 +367,7 @@ $('#history').onchange = async (e) => {
   drawLegend();
   const notes = [];
   if (!state.config.pagespeedKey && !state.config.pagespeedDisabled) notes.push('No PAGESPEED_API_KEY: Google will rate-limit Lighthouse checks. A free key takes 2 minutes (see README).');
+  if (state.config.serverless && state.config.storage === 'file') notes.push('No database connected: leads and statuses will be lost. Add the Upstash Redis integration in Vercel (see README).');
   if (notes.length) banner(notes.join(' '));
   const list = await loadHistory();
   let last = null;
