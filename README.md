@@ -108,6 +108,8 @@ All optional.
   The default model is `claude-opus-5-5`; a pitch costs a cent or two.
 - **GOOGLE_PLACES_API_KEY**: needs a Google Cloud billing account. Watch the free monthly caps.
 - **MY_NAME, MY_CITY, MY_PHONE, MY_EMAIL, MY_OFFER**: fill your details into the scripts and the audit page.
+- **MY_PORTFOLIO, MY_SIRET**: added to every email signature, the SMS and the audit page. Set them in Vercel, not in the repo.
+- **Emails with the audit**: each email carries a short audit summary, your portfolio and SIRET, and an image of the audit card (drawn in your browser, served from the private audit link). Click *Copy email with image*, open *Email in Outlook*, and paste into the message.
 - **SMTP_PASSWORD** (+ `MY_EMAIL`): send emails from your own address straight from the app. Each lead gets an editable email and a Send button that asks for confirmation; nothing is ever sent automatically. A copy goes to your own inbox (`SMTP_BCC_SELF=0` turns it off). Defaults fit an OVH MX Plan mailbox (`ssl0.ovh.net`, port 465). Set `SMTP_HOST`/`SMTP_PORT` for another provider (OVH Email Pro: `pro1.mail.ovh.net` port 587; Exchange: `ex5.mail.ovh.net` port 587). `SMTP_USER` defaults to `MY_EMAIL`.
 
 ## Rules for prospecting in France

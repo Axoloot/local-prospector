@@ -277,30 +277,42 @@ async function patch(id, body) {
 // ---------- outreach ----------
 async function fillOutreach(l) {
   let o = outreachCache.get(l.id);
-  if (!o) {
-    try {
+  const box = () => (state.selected === l.id ? $('#outreach') : null);
+  try {
+    if (!o) {
       o = await api(`/api/leads/${encodeURIComponent(l.id)}/outreach`, { method: 'POST', body: '{}' });
+      // Draw the audit card once per audit and store it, so the email can show it as an image.
+      if (o.cardFor !== cardKey(l)) {
+        const png = drawCard(l);
+        if (png) {
+          const updated = await api(`/api/leads/${encodeURIComponent(l.id)}/card`, { method: 'POST', body: JSON.stringify({ png, cardFor: cardKey(l) }) });
+          replaceLead(updated);
+          o = await api(`/api/leads/${encodeURIComponent(l.id)}/outreach`, { method: 'POST', body: '{}' });
+        }
+      }
       outreachCache.set(l.id, o);
-    } catch (e) {
-      const box = $('#outreach');
-      if (box) box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
-      return;
     }
+  } catch (e) {
+    if (box()) box().innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+    return;
   }
-  const box = $('#outreach');
-  if (!box || state.selected !== l.id) return;
-  const { email, sms, shareUrl } = o;
+  const el = box();
+  if (!el) return;
+  const { email, sms, shareUrl, cardUrl } = o;
   const q = (obj) => Object.entries(obj).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
   const outlook = `https://outlook.live.com/mail/0/deeplink/compose?${q({ to: email.to, subject: email.subject, body: email.body })}`;
   const mailto = `mailto:${encodeURIComponent(email.to)}?${q({ subject: email.subject, body: email.body })}`;
   const phone = sms.to.replace(/\s/g, '');
-  box.innerHTML = `
+  el.innerHTML = `
+    <button id="copyRich" title="Copies the email with the audit image. Paste it into the message body in Outlook.">Copy email with image</button>
     <a class="btn" href="${esc(outlook)}" target="_blank" rel="noopener" data-log="email" title="Opens a ready-to-send email in Outlook.com (Hotmail)">Email in Outlook</a>
     <a class="btn ghost" href="${esc(mailto)}" data-log="email" title="Opens your default mail app">Mail app</a>
     ${phone ? `<a class="btn ghost" href="sms:${esc(phone)}?body=${encodeURIComponent(sms.body)}" data-log="sms" title="Opens your phone's messages app">SMS</a>
     <a class="btn ghost" href="tel:${esc(phone)}" data-log="call">Call</a>` : ''}
     <button class="ghost" id="copyLink">Copy audit link</button>
     <a class="btn ghost" href="${esc(shareUrl)}?preview" target="_blank" rel="noopener">Preview audit page</a>
+    ${cardUrl ? `<a class="btn ghost" href="${esc(cardUrl)}" download="audit-${esc(l.name)}.png">Download audit image</a>` : ''}
+    <div class="muted" style="width:100%">With image: click <b>Copy email with image</b>, then <b>Email in Outlook</b>, select the message text and paste.</div>
     ${email.to ? '' : '<div class="muted" style="width:100%">No email known yet: add one above or find it on their social page.</div>'}
     ${state.config.sendFrom ? `<details class="compose" style="width:100%"${email.to ? ' open' : ''}><summary><b>Send from ${esc(state.config.sendFrom)}</b></summary>
       <label>To <input id="cmpTo" type="email" value="${esc(email.to || '')}" placeholder="contact@their-business.fr"></label>
@@ -308,19 +320,78 @@ async function fillOutreach(l) {
       <label>Message <textarea id="cmpBody" rows="12">${esc(email.body)}</textarea></label>
       <button id="cmpSend">Send email</button> <span class="muted" id="cmpStatus">Nothing is sent until you click and confirm.</span>
     </details>` : ''}
-    <details style="width:100%"><summary class="muted">Show the messages</summary>
-      <pre class="msg">Objet : ${esc(email.subject)}\n\n${esc(email.body)}</pre><pre class="msg">${esc(sms.body)}</pre></details>`;
-  for (const a of box.querySelectorAll('[data-log]')) {
+    <details style="width:100%"><summary class="muted">Preview the email</summary>
+      <div class="msg mailpreview">${email.html}</div><pre class="msg">${esc(sms.body)}</pre></details>`;
+  for (const a of el.querySelectorAll('[data-log]')) {
     a.addEventListener('click', () => logActivity(l.id, a.dataset.log));
   }
   const send = $('#cmpSend');
-  if (send) send.onclick = () => sendEmail(l.id);
+  if (send) send.onclick = () => sendEmail(l.id, o);
+  $('#copyRich').onclick = async () => {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/html': new Blob([email.html], { type: 'text/html' }),
+        'text/plain': new Blob([email.body], { type: 'text/plain' }),
+      })]);
+      $('#copyRich').textContent = 'Copied: paste it in Outlook';
+    } catch { banner('Your browser blocked copying. Use "Download audit image" and attach it instead.'); }
+  };
   $('#copyLink').onclick = async () => {
     try { await navigator.clipboard.writeText(shareUrl); $('#copyLink').textContent = 'Copied'; } catch { banner(shareUrl); }
   };
 }
 
-async function sendEmail(id) {
+// ---------- audit card image ----------
+const cardKey = (l) => (l.audit?.status === 'done' ? `${l.audit.finishedAt || ''}|${l.audit.grade || ''}|${l.audit.url ? 'site' : 'nosite'}` : 'none') + `|${l.name}`;
+const CARD_LABELS = { type: 'Type de site', freshness: 'Mise à jour', lighthouse: 'Vitesse et référencement Google', modern: 'Mobile et sécurité', vibe: 'Contenu original' };
+const scoreColor = (s) => (s >= 70 ? '#2b8a3e' : s >= 45 ? '#d9820b' : '#c92a2a');
+
+function drawCard(l) {
+  const a = l.audit?.status === 'done' ? l.audit : null;
+  const W = 1120, H = 680;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const g = c.getContext('2d');
+  if (!g) return null;
+  const font = (w, px) => `${w} ${px}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+  const fit = (text, max) => { let t = text; while (g.measureText(t).width > max && t.length > 4) t = t.slice(0, -2); return t === text ? t : t + '…'; };
+  const round = (x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); g.fill(); };
+  g.fillStyle = '#f6f7f9'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#ffffff'; round(24, 24, W - 48, H - 48, 24);
+  g.fillStyle = '#67717c'; g.font = font(500, 26); g.fillText('Audit de présence en ligne', 64, 84);
+  g.fillStyle = '#1d2329'; g.font = font(800, 46); g.fillText(fit(l.name, W - 128), 64, 140);
+  const hasSite = !!a?.url;
+  const grade = hasSite ? a.grade : '?';
+  const gc = !hasSite ? '#d9480f' : ({ A: '#2b8a3e', B: '#2b8a3e', C: '#d9820b', D: '#d9820b' }[grade] || '#c92a2a');
+  g.fillStyle = gc; round(64, 176, 150, 150, 28);
+  g.fillStyle = '#fff'; g.font = font(800, 92); g.textAlign = 'center'; g.fillText(grade, 139, 286); g.textAlign = 'left';
+  g.fillStyle = '#1d2329';
+  if (hasSite) {
+    g.font = font(700, 32); g.fillText(`Note globale : ${a.quality ?? '–'}/100`, 244, 236);
+    g.fillStyle = '#67717c'; g.font = font(400, 24); g.fillText(fit((a.finalUrl || a.url).replace(/^https?:\/\//, '').replace(/\/$/, ''), W - 320), 244, 276);
+    const rows = Object.keys(CARD_LABELS).filter((k) => a.criteria?.[k]?.score != null);
+    let y = 370;
+    for (const k of rows) {
+      const s = a.criteria[k].score;
+      g.fillStyle = '#1d2329'; g.font = font(500, 24); g.fillText(CARD_LABELS[k], 64, y + 8);
+      g.fillStyle = '#e3e6ea'; round(470, y - 12, 480, 22, 11);
+      g.fillStyle = scoreColor(s); round(470, y - 12, Math.max(22, 4.8 * s), 22, 11);
+      g.fillStyle = '#1d2329'; g.font = font(700, 24); g.fillText(`${s}`, 972, y + 8);
+      y += 44;
+    }
+  } else {
+    g.font = font(700, 32); g.fillText('Aucun site internet trouvé', 244, 236);
+    g.fillStyle = '#67717c'; g.font = font(400, 24);
+    g.fillText(l.social ? 'Une page sur les réseaux sociaux ne remplace pas un site' : 'Vos futurs clients vous cherchent sur Google', 244, 276);
+    g.fillText('visible sur Google, rapide sur mobile, avec vos horaires', 64, 400);
+    g.fillText('et un bouton pour appeler : c\'est ce que je vous propose.', 64, 436);
+  }
+  const who = [state.config.me?.name, state.config.me?.portfolio?.replace(/^https?:\/\//, '').replace(/\/$/, '')].filter(Boolean).join(' · ');
+  if (who) { g.fillStyle = '#2457d6'; g.font = font(600, 22); g.fillText(fit(who, W - 128), 64, H - 60); }
+  return c.toDataURL('image/png');
+}
+
+async function sendEmail(id, o) {
   const to = $('#cmpTo').value.trim();
   const subject = $('#cmpSubject').value.trim();
   const body = $('#cmpBody').value;
@@ -330,7 +401,7 @@ async function sendEmail(id) {
   btn.disabled = true; status.textContent = 'Sending…';
   try {
     const updated = await api(`/api/leads/${encodeURIComponent(id)}/send-email`, {
-      method: 'POST', body: JSON.stringify({ to, subject, body, confirm: true }),
+      method: 'POST', body: JSON.stringify({ to, subject, body, confirm: true, ...(o && body === o.email.body ? { html: o.email.html } : {}) }),
     });
     replaceLead(updated);
     status.textContent = `Sent to ${to}. Follow-up set.`;

@@ -87,7 +87,7 @@ async function readBody(req) {
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
-    if (raw.length > 1e6) throw new Error('Body too large');
+    if (raw.length > 3e6) throw new Error('Body too large');
   }
   return raw ? JSON.parse(raw) : {};
 }
@@ -227,8 +227,22 @@ route('POST', '/api/leads/:id/outreach', async ({ params, req }) => {
   const lead = await store.getLead(decodeURIComponent(params.id));
   if (!lead) throw Object.assign(new Error('Lead not found'), { status: 404 });
   if (lead.status === 'do-not-contact') throw Object.assign(new Error('This business asked not to be contacted'), { status: 409 });
-  const shareUrl = `${origin(req)}/r/${await ensureShare(lead)}`;
-  return { shareUrl, ...buildOutreach({ lead, shareUrl }) };
+  const token = await ensureShare(lead);
+  const shareUrl = `${origin(req)}/r/${token}`;
+  const cardUrl = lead.cardAt ? `${shareUrl}/card.png?v=${Date.parse(lead.cardAt) || 0}` : null;
+  return { shareUrl, cardUrl, cardFor: lead.cardFor || null, ...buildOutreach({ lead, shareUrl, cardUrl }) };
+});
+
+// The browser draws the audit card (PNG) and stores it here, so emails can show it as an image.
+route('POST', '/api/leads/:id/card', async ({ params, body }) => {
+  const id = decodeURIComponent(params.id);
+  const lead = await store.getLead(id);
+  if (!lead) throw Object.assign(new Error('Lead not found'), { status: 404 });
+  const m = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(String(body.png || ''));
+  if (!m || m[1].length > 900_000) throw Object.assign(new Error('Expected a PNG under 650 KB'), { status: 400 });
+  const token = await ensureShare(lead);
+  await store.setCard(token, m[1]);
+  return annotate(await store.updateLead(id, { cardAt: new Date().toISOString(), cardFor: String(body.cardFor || '').slice(0, 100) }));
 });
 
 // Log a contact attempt (email or SMS opened, call made). Moves the lead to "contacted" and sets a follow-up.
@@ -254,7 +268,7 @@ route('POST', '/api/leads/:id/send-email', async ({ params, body }) => {
   if (lead.status === 'do-not-contact') throw Object.assign(new Error('This business asked not to be contacted'), { status: 409 });
   if (body.confirm !== true) throw Object.assign(new Error('Confirmation required'), { status: 400 });
   const to = String(body.to || '').trim();
-  const sent = await sendEmail({ to, subject: String(body.subject || ''), body: String(body.body || '') });
+  const sent = await sendEmail({ to, subject: String(body.subject || ''), body: String(body.body || ''), html: typeof body.html === 'string' ? body.html.slice(0, 50000) : undefined });
   const patch = withActivity(lead, 'email', `Email sent to ${to} from ${sent.from}: ${String(body.subject).slice(0, 80)}`);
   if (!lead.email) patch.email = to;
   if (['new', 'to-call'].includes(lead.status)) Object.assign(patch, { status: 'contacted', contactedAt: lead.contactedAt || new Date().toISOString() });
@@ -298,6 +312,19 @@ export async function handler(req, res) {
   const url = new URL(req.url, 'http://localhost');
   if (process.env.VERCEL && !APP_PASSWORD) {
     return send(res, 503, 'Set the APP_PASSWORD environment variable in Vercel, then redeploy. Without it, anyone could use this app.', 'text/plain; charset=utf-8');
+  }
+  // Public audit card image (embedded in emails): no password, unguessable link, no tracking.
+  const card = url.pathname.match(/^\/r\/([\w-]{10,40})\/card\.png$/);
+  if (card && req.method === 'GET') {
+    try {
+      const b64 = await store.getCard(card[1]);
+      if (!b64) return send(res, 404, 'Image introuvable', 'text/plain; charset=utf-8');
+      res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
+      return res.end(Buffer.from(b64, 'base64'));
+    } catch (e) {
+      console.error(e);
+      return send(res, 500, 'Erreur', 'text/plain; charset=utf-8');
+    }
   }
   // Public audit pages: no password, unguessable link.
   const share = url.pathname.match(/^\/r\/([\w-]{10,40})$/);

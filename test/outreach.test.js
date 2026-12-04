@@ -22,7 +22,7 @@ test('contact extraction', () => {
 let app, base;
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lp-o-'));
 before(async () => {
-  Object.assign(process.env, { DATA_FILE: path.join(tmp, 'leads.json'), APP_PASSWORD: 'pw', MY_NAME: 'Camille', MY_EMAIL: 'camille@example.org', MY_PHONE: '06 00 00 00 00' });
+  Object.assign(process.env, { DATA_FILE: path.join(tmp, 'leads.json'), APP_PASSWORD: 'pw', MY_NAME: 'Camille', MY_EMAIL: 'camille@example.org', MY_PHONE: '06 00 00 00 00', MY_PORTFOLIO: 'https://camille.example.org', MY_SIRET: '123 456 789 00012' });
   const store = await import('../lib/store.js');
   await store.upsertLeads([
     { id: 'osm:node/1', source: 'osm', name: 'Boulangerie Martin', category: 'bakery', lat: 45.9, lon: 6.1, phone: '04 50 00 00 01', email: 'contact@martin.fr' },
@@ -50,16 +50,41 @@ test('outreach, audit page, follow-ups and pipeline', async () => {
   assert.match(o.body.shareUrl, /^https:\/\/prospect\.example\.fr\/r\/[\w-]{16}$/);
   assert.ok(o.body.email.body.includes(o.body.shareUrl), 'email links the audit page');
   assert.match(o.body.sms.body, /STOP/);
+  // Email: audit summary, portfolio and SIRET; never says it was automatic or AI-made.
+  for (const part of [o.body.email.body, o.body.email.html]) {
+    assert.match(part, /Note globale : E \(30\/100\)/);
+    assert.match(part, /adapté au mobile/);
+    assert.match(part, /camille\.example\.org/);
+    assert.match(part, /SIRET : 123 456 789 00012/);
+    assert.doesNotMatch(part, /automati|généré|\bIA\b|intelligence artificielle/i);
+  }
+  assert.equal(o.body.cardUrl, null, 'no image until the browser draws one');
   assert.ok(o.body.sms.body.length < 320, `sms length ${o.body.sms.body.length}`);
 
   // Public page: no password needed, preview does not count as a view.
   const sharePath = new URL(o.body.shareUrl).pathname;
+  // Audit card image: stored from the browser, served publicly, embedded in the HTML email.
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  assert.equal((await j(`/api/leads/${id}/card`, { method: 'POST', body: JSON.stringify({ png: 'data:text/html;base64,AAAA' }) })).status, 400);
+  const carded = await j(`/api/leads/${id}/card`, { method: 'POST', body: JSON.stringify({ png: 'data:image/png;base64,' + png, cardFor: 'k1' }) });
+  assert.equal(carded.status, 200);
+  const o3 = await j(`/api/leads/${id}/outreach`, { method: 'POST', body: '{}' });
+  assert.equal(o3.body.cardFor, 'k1');
+  assert.ok(o3.body.cardUrl.includes(`${sharePath}/card.png`));
+  assert.ok(o3.body.email.html.includes(`<img src="${o3.body.cardUrl}"`));
+  const img = await fetch(`${base}${sharePath}/card.png`);
+  assert.equal(img.status, 200);
+  assert.equal(img.headers.get('content-type'), 'image/png');
+  assert.equal(Buffer.from(await img.arrayBuffer()).toString('base64'), png);
   const prev = await fetch(`${base}${sharePath}?preview`);
   assert.equal(prev.status, 200);
   const html = await prev.text();
   assert.match(html, /Boulangerie Martin/);
   assert.match(html, /adapté au mobile/);
   assert.match(html, /noindex/);
+  assert.match(html, /SIRET 123 456 789 00012/);
+  assert.match(html, /Voir mes réalisations/);
+  assert.doesNotMatch(html, /automati/i);
   assert.ok(!html.includes('04 50 00 00 01'), "the prospect's own phone is not shown");
   assert.equal((await j(`/api/leads/${id}`)).body.shareViews, undefined);
   assert.equal((await fetch(`${base}${sharePath}`)).status, 200);
