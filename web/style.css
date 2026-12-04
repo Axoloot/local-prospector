@@ -110,3 +110,16 @@ button.ghost, .btn.ghost { background: transparent; color: var(--text); border: 
   .foot { position: sticky; bottom: 0; }
   .foot .muted { display: none; }
 }
+
+.hot { color: var(--c-vibe-coded); font-weight: 600; }
+.due { color: var(--c-no-website); font-weight: 600; }
+.timeline { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.timeline li { padding: 4px 0; border-bottom: 1px dashed var(--line); }
+pre.msg { white-space: pre-wrap; font: 13px/1.5 inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.board .cols { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(220px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 12px; }
+.board .col { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; min-height: 200px; }
+.board .col.over { outline: 2px dashed var(--accent); }
+.board .col h3 { margin: 0 0 8px; }
+.board .due-col { border-color: var(--c-no-website); }
+.card-lead { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: grab; font-size: 13px; }
+.card-lead:hover { border-color: var(--accent); }

@@ -15,6 +15,12 @@ const CRITERIA = [
   ['type', 'Type'], ['freshness', 'Last update'], ['lighthouse', 'Lighthouse'], ['modern', 'Modern'], ['vibe', 'Not vibe coded'],
 ];
 
+const todayStr = () => new Date().toISOString().slice(0, 10);
+const CLOSED = new Set(['won', 'not-interested', 'do-not-contact']);
+const isDue = (l) => l.followUpAt && l.followUpAt <= todayStr() && !CLOSED.has(l.status);
+const fmtDate = (d) => new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+const outreachCache = new Map();
+
 const color = (type) => getComputedStyle(document.documentElement).getPropertyValue(`--c-${type || 'pending'}`).trim() || '#888';
 const leadTypeOf = (l) => (l.audit?.status === 'done' ? l.audit.leadType : 'pending');
 
@@ -113,7 +119,7 @@ function filtered() {
   const status = $('#filterStatus').value;
   return state.leads
     .filter((l) => !text || l.name.toLowerCase().includes(text) || (l.category || '').toLowerCase().includes(text))
-    .filter((l) => !type || (type === 'hot' ? HOT.has(leadTypeOf(l)) : type === 'new-business' ? l.audit?.newBusiness : leadTypeOf(l) === type))
+    .filter((l) => !type || (type === 'hot' ? HOT.has(leadTypeOf(l)) : type === 'new-business' ? l.audit?.newBusiness : type === 'due' ? isDue(l) : type === 'viewed' ? l.shareViews : leadTypeOf(l) === type))
     .filter((l) => !status || l.status === status)
     .sort((a, b) => (b.audit?.leadScore ?? -1) - (a.audit?.leadScore ?? -1) || a.name.localeCompare(b.name));
 }
@@ -135,7 +141,7 @@ function renderList() {
       ${gradeBox(l)}
       <div style="min-width:0">
         <div class="name">${esc(l.name)}</div>
-        <div class="sub">${l.audit?.newBusiness ? '<b>New</b> · ' : ''}${esc(l.category)} · ${esc(site)}${l.status !== 'new' ? ` · <span class="status-dot">${esc(STATUSES[l.status])}</span>` : ''}</div>
+        <div class="sub">${l.shareViews ? '<b class="hot">Opened your audit</b> · ' : ''}${isDue(l) ? '<b class="due">Follow up</b> · ' : ''}${l.audit?.newBusiness ? '<b>New</b> · ' : ''}${esc(l.category)} · ${esc(site)}${l.status !== 'new' ? ` · <span class="status-dot">${esc(STATUSES[l.status])}</span>` : ''}</div>
       </div>
       <div class="score">${l.audit?.leadScore ?? '–'}<small><span class="chip" style="background:${color(t)}">${esc(LEAD_TYPES[t])}</span></small></div>
     </li>`;
@@ -214,10 +220,33 @@ function renderDetail(l) {
       ${a.tech?.found?.length ? `<div class="muted">Detected: ${esc(a.tech.found.map((t) => t.name).join(', '))}${a.tech.wpVersion ? ` · WordPress ${esc(a.tech.wpVersion)}` : ''}</div>` : ''}
     </section>` : ''}
     ${a?.findings?.length ? `<section><h3>What to pitch</h3><ul class="findings">${a.findings.map((f) => `<li class="sev${f.sev}">${esc(f.en)}</li>`).join('')}</ul></section>` : ''}
+    ${a?.contacts && (a.contacts.emails.length + a.contacts.phones.length + a.contacts.socials.length) ? `<section><h3>Found on their website</h3><div class="kv">
+      ${a.contacts.emails.length ? `<span>Emails</span><span>${a.contacts.emails.map((e) => `<a href="mailto:${esc(e)}">${esc(e)}</a>`).join('<br>')}</span>` : ''}
+      ${a.contacts.phones.length ? `<span>Phones</span><span>${a.contacts.phones.map((p) => `<a href="tel:${esc(p.replace(/\s/g, ''))}">${esc(p)}</a>`).join('<br>')}</span>` : ''}
+      ${a.contacts.socials.length ? `<span>Social</span><span>${a.contacts.socials.map((x) => `<a href="${esc(x)}" target="_blank" rel="noopener">${esc(x.replace(/^https?:\/\/(www\.)?/, ''))}</a>`).join('<br>')}</span>` : ''}
+    </div></section>` : ''}
+    ${l.status === 'do-not-contact' ? '' : `<section><h3>Reach out</h3>
+      <div id="outreach" class="actions"><span class="muted"><span class="spinner"></span> Preparing messages…</span></div>
+      ${l.shareViews ? `<p class="hot">They opened your audit page ${l.shareViews} time${l.shareViews > 1 ? 's' : ''}, last on ${esc(new Date(l.lastViewedAt).toLocaleString())}. Good moment to call.</p>` : ''}
+    </section>`}
+    <section><h3>Follow-up</h3><div class="row">
+      <input type="date" id="followUp" value="${esc(l.followUpAt || '')}">
+      <button class="ghost" data-days="3">+3 days</button><button class="ghost" data-days="7">+1 week</button><button class="ghost" data-days="0">Clear</button>
+      ${isDue(l) ? '<span class="due">Due</span>' : ''}
+    </div></section>
     <section><h3>Notes</h3><textarea id="notes" placeholder="Call notes, who you spoke to, next step…">${esc(l.notes)}</textarea></section>
+    ${l.activity?.length ? `<section><h3>History</h3><ul class="timeline">${l.activity.slice(0, 15).map((x) => `<li><span class="muted">${esc(new Date(x.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))}</span> ${esc(x.text)}</li>`).join('')}</ul></section>` : ''}
     ${l.pitch ? `<section><h3>Last pitch</h3><div class="muted">${esc(l.pitch.source === 'claude' ? 'Written by Claude' : 'Template')} · ${esc(new Date(l.pitch.createdAt).toLocaleString())}</div><p>${esc(l.pitch.opener)}</p><button class="ghost" id="openPitch">Open teleprompter</button></section>` : ''}
   `;
   $('#closeDetail').onclick = () => { d.hidden = true; state.selected = null; renderList(); };
+  $('#followUp').onchange = (e) => patch(l.id, { followUpAt: e.target.value || null });
+  for (const b of d.querySelectorAll('[data-days]')) {
+    b.onclick = () => {
+      const n = Number(b.dataset.days);
+      patch(l.id, { followUpAt: n ? new Date(Date.now() + n * 864e5).toISOString().slice(0, 10) : null });
+    };
+  }
+  if (l.status !== 'do-not-contact') fillOutreach(l);
   $('#status').onchange = (e) => patch(l.id, { status: e.target.value });
   $('#notes').onchange = (e) => patch(l.id, { notes: e.target.value });
   $('#saveWebsite').onclick = () => patch(l.id, { website: $('#websiteInput').value.trim() || null });
@@ -230,12 +259,115 @@ async function patch(id, body) {
   try {
     const updated = await api(`/api/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) });
     replaceLead(updated);
+    if ('email' in body || 'phone' in body || 'website' in body) outreachCache.delete(id);
     drawMarkers(state.leads);
     renderList();
     if (state.selected === id) renderDetail(updated);
     if ('website' in body) enqueueAudits([id], true);
+    if ('followUpAt' in body || 'status' in body) refreshDueCount();
   } catch (e) { banner(e.message); }
 }
+
+// ---------- outreach ----------
+async function fillOutreach(l) {
+  let o = outreachCache.get(l.id);
+  if (!o) {
+    try {
+      o = await api(`/api/leads/${encodeURIComponent(l.id)}/outreach`, { method: 'POST', body: '{}' });
+      outreachCache.set(l.id, o);
+    } catch (e) {
+      const box = $('#outreach');
+      if (box) box.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+      return;
+    }
+  }
+  const box = $('#outreach');
+  if (!box || state.selected !== l.id) return;
+  const { email, sms, shareUrl } = o;
+  const q = (obj) => Object.entries(obj).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  const outlook = `https://outlook.live.com/mail/0/deeplink/compose?${q({ to: email.to, subject: email.subject, body: email.body })}`;
+  const mailto = `mailto:${encodeURIComponent(email.to)}?${q({ subject: email.subject, body: email.body })}`;
+  const phone = sms.to.replace(/\s/g, '');
+  box.innerHTML = `
+    <a class="btn" href="${esc(outlook)}" target="_blank" rel="noopener" data-log="email" title="Opens a ready-to-send email in Outlook.com (Hotmail)">Email in Outlook</a>
+    <a class="btn ghost" href="${esc(mailto)}" data-log="email" title="Opens your default mail app">Mail app</a>
+    ${phone ? `<a class="btn ghost" href="sms:${esc(phone)}?body=${encodeURIComponent(sms.body)}" data-log="sms" title="Opens your phone's messages app">SMS</a>
+    <a class="btn ghost" href="tel:${esc(phone)}" data-log="call">Call</a>` : ''}
+    <button class="ghost" id="copyLink">Copy audit link</button>
+    <a class="btn ghost" href="${esc(shareUrl)}?preview" target="_blank" rel="noopener">Preview audit page</a>
+    ${email.to ? '' : '<div class="muted" style="width:100%">No email known yet: add one above or find it on their social page.</div>'}
+    <details style="width:100%"><summary class="muted">Show the messages</summary>
+      <pre class="msg">Objet : ${esc(email.subject)}\n\n${esc(email.body)}</pre><pre class="msg">${esc(sms.body)}</pre></details>`;
+  for (const a of box.querySelectorAll('[data-log]')) {
+    a.addEventListener('click', () => logActivity(l.id, a.dataset.log));
+  }
+  $('#copyLink').onclick = async () => {
+    try { await navigator.clipboard.writeText(shareUrl); $('#copyLink').textContent = 'Copied'; } catch { banner(shareUrl); }
+  };
+}
+
+async function logActivity(id, type) {
+  // Let the link open first, then record it.
+  setTimeout(async () => {
+    try {
+      const updated = await api(`/api/leads/${encodeURIComponent(id)}/activity`, { method: 'POST', body: JSON.stringify({ type }) });
+      replaceLead(updated);
+      redrawSoon();
+    } catch (e) { banner(e.message); }
+  }, 300);
+}
+
+// ---------- pipeline board ----------
+const BOARD_COLS = ['to-call', 'contacted', 'interested', 'meeting', 'won', 'not-interested'];
+
+async function openBoard() {
+  const el = $('#board');
+  el.hidden = false;
+  el.innerHTML = '<div class="muted"><span class="spinner"></span> Loading…</div>';
+  const leads = await api('/api/pipeline');
+  const due = leads.filter(isDue);
+  const card = (l) => `<div class="card-lead" draggable="true" data-id="${esc(l.id)}">
+      <b>${esc(l.name)}</b><div class="muted">${esc(l.category)}${l.city ? ' · ' + esc(l.city) : ''}</div>
+      <div>${l.shareViews ? '<span class="hot">Opened audit</span> ' : ''}${l.followUpAt ? `<span class="${isDue(l) ? 'due' : 'muted'}">Follow up ${esc(fmtDate(l.followUpAt))}</span>` : ''}</div></div>`;
+  el.innerHTML = `<div class="bar-top"><b>Pipeline</b><span class="muted">Drag a card to change its status. Click to open it.</span><button id="closeBoard">Close</button></div>
+    <div class="cols">
+      <div class="col due-col"><h3>Follow up today (${due.length})</h3>${due.map(card).join('') || '<p class="muted">Nothing due.</p>'}</div>
+      ${BOARD_COLS.map((s) => {
+        const items = leads.filter((l) => l.status === s);
+        return `<div class="col" data-status="${s}"><h3>${STATUSES[s]} (${items.length})</h3>${items.map(card).join('')}</div>`;
+      }).join('')}
+    </div>`;
+  $('#closeBoard').onclick = () => { el.hidden = true; };
+  for (const c of el.querySelectorAll('.card-lead')) {
+    c.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/plain', c.dataset.id));
+    c.addEventListener('click', () => { el.hidden = true; openLead(leads.find((x) => x.id === c.dataset.id)); });
+  }
+  for (const col of el.querySelectorAll('.col[data-status]')) {
+    col.addEventListener('dragover', (e) => { e.preventDefault(); col.classList.add('over'); });
+    col.addEventListener('dragleave', () => col.classList.remove('over'));
+    col.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      const id = e.dataTransfer.getData('text/plain');
+      await api(`/api/leads/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status: col.dataset.status }) });
+      openBoard();
+    });
+  }
+}
+
+function openLead(l) {
+  if (!l) return;
+  if (!state.leads.some((x) => x.id === l.id)) { state.leads.push(l); drawMarkers(state.leads); }
+  select(l.id, true);
+}
+
+async function refreshDueCount() {
+  try {
+    const due = await api('/api/followups');
+    $('#boardBtn').textContent = due.length ? `Pipeline · ${due.length} to follow up` : 'Pipeline';
+  } catch { /* ignore */ }
+}
+
+$('#boardBtn').onclick = openBoard;
 
 // ---------- pitch ----------
 async function makePitch(l) {
@@ -245,6 +377,7 @@ async function makePitch(l) {
   try {
     const pitch = await api(`/api/leads/${encodeURIComponent(l.id)}/pitch`, { method: 'POST', body: '{}' });
     l.pitch = pitch;
+    outreachCache.delete(l.id);
     showPrompter(l, pitch);
     renderDetail(l);
   } catch (e) {
@@ -365,6 +498,7 @@ $('#history').onchange = async (e) => {
   $('#sireneToggle').hidden = !state.config.sirene;
   $('#filterStatus').innerHTML = '<option value="">Any status</option>' + Object.entries(STATUSES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   drawLegend();
+  refreshDueCount();
   const notes = [];
   if (!state.config.pagespeedKey && !state.config.pagespeedDisabled) notes.push('No PAGESPEED_API_KEY: Google will rate-limit Lighthouse checks. A free key takes 2 minutes (see README).');
   if (state.config.serverless && state.config.storage === 'file') notes.push('No database connected: leads and statuses will be lost. Add the Upstash Redis integration in Vercel (see README).');

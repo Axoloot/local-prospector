@@ -13,6 +13,8 @@ import { auditBusiness } from './lib/grader/index.js';
 import { buildPitch, me } from './lib/pitch.js';
 import { llmEnabled } from './lib/llm.js';
 import { toCSV } from './lib/csv.js';
+import { buildOutreach } from './lib/outreach.js';
+import { renderReport } from './lib/report.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'web');
@@ -37,7 +39,37 @@ async function runAudit(id) {
   }
   const patch = { audit };
   if (audit.guessedWebsite) Object.assign(patch, { website: audit.guessedWebsite, websiteGuessed: true });
+  // Fill missing contact details from what the site shows.
+  const c = audit.contacts;
+  if (c && lead.status !== 'do-not-contact') {
+    if (!lead.email && c.emails?.[0]) patch.email = c.emails[0];
+    if (!lead.phone && c.phones?.[0]) patch.phone = c.phones[0];
+    if (!lead.social && c.socials?.[0]) patch.social = c.socials[0];
+  }
   return store.updateLead(id, patch);
+}
+
+// ---------- pipeline helpers ----------
+const today = () => new Date().toISOString().slice(0, 10);
+const inDays = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+
+function withActivity(lead, type, text) {
+  const activity = [{ at: new Date().toISOString(), type, text }, ...(lead.activity || [])].slice(0, 100);
+  return { activity };
+}
+
+function origin(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
+  const proto = (req.headers['x-forwarded-proto'] || 'http').split(',')[0];
+  return `${proto}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+}
+
+async function ensureShare(lead) {
+  if (lead.shareToken) return lead.shareToken;
+  const token = crypto.randomBytes(12).toString('base64url');
+  await store.setShare(token, lead.id);
+  await store.updateLead(lead.id, { shareToken: token });
+  return token;
 }
 
 // ---------- HTTP helpers ----------
@@ -155,12 +187,20 @@ route('PATCH', '/api/leads/:id', async ({ params, body }) => {
     if (body.status === 'contacted' && !l.contactedAt) patch.contactedAt = new Date().toISOString();
   }
   if (body.notes != null) patch.notes = String(body.notes).slice(0, 5000);
+  if (body.followUpAt !== undefined) {
+    if (body.followUpAt && !/^\d{4}-\d{2}-\d{2}$/.test(body.followUpAt)) throw Object.assign(new Error('Bad date'), { status: 400 });
+    patch.followUpAt = body.followUpAt || null;
+  }
+  if (patch.status && patch.status !== l.status) {
+    Object.assign(patch, withActivity(l, 'status', `Status: ${patch.status}`));
+    if (['won', 'not-interested', 'do-not-contact'].includes(patch.status)) patch.followUpAt = null;
+  }
   for (const k of ['website', 'email', 'phone']) {
     if (body[k] !== undefined) patch[k] = body[k] ? String(body[k]).trim() : null;
   }
   if ('website' in patch && patch.website !== l.website) Object.assign(patch, { audit: null, websiteGuessed: false });
   // "Do not contact": wipe personal contact details we no longer need (RGPD objection).
-  if (patch.status === 'do-not-contact') Object.assign(patch, { email: null, phone: null, notes: 'Asked not to be contacted', pitch: null });
+  if (patch.status === 'do-not-contact') Object.assign(patch, { email: null, phone: null, notes: 'Asked not to be contacted', pitch: null, activity: [] });
   return store.updateLead(id, patch);
 });
 
@@ -175,6 +215,38 @@ route('POST', '/api/leads/:id/pitch', async ({ params }) => {
   await store.updateLead(id, { pitch });
   return pitch;
 });
+
+// Messages for the user to send themselves, with a link to the prospect's audit page.
+route('POST', '/api/leads/:id/outreach', async ({ params, req }) => {
+  const lead = await store.getLead(decodeURIComponent(params.id));
+  if (!lead) throw Object.assign(new Error('Lead not found'), { status: 404 });
+  if (lead.status === 'do-not-contact') throw Object.assign(new Error('This business asked not to be contacted'), { status: 409 });
+  const shareUrl = `${origin(req)}/r/${await ensureShare(lead)}`;
+  return { shareUrl, ...buildOutreach({ lead, shareUrl }) };
+});
+
+// Log a contact attempt (email or SMS opened, call made). Moves the lead to "contacted" and sets a follow-up.
+const ACTIVITY_TEXT = { email: 'Email prepared', sms: 'SMS prepared', call: 'Called', note: 'Note' };
+route('POST', '/api/leads/:id/activity', async ({ params, body }) => {
+  const id = decodeURIComponent(params.id);
+  const lead = await store.getLead(id);
+  if (!lead) throw Object.assign(new Error('Lead not found'), { status: 404 });
+  const type = ACTIVITY_TEXT[body.type] ? body.type : 'note';
+  const patch = withActivity(lead, type, String(body.text || ACTIVITY_TEXT[type]).slice(0, 500));
+  if (type !== 'note' && ['new', 'to-call'].includes(lead.status)) {
+    Object.assign(patch, { status: 'contacted', contactedAt: lead.contactedAt || new Date().toISOString() });
+  }
+  if (type !== 'note' && !lead.followUpAt) patch.followUpAt = inDays(Number(process.env.FOLLOW_UP_DAYS || 3));
+  return store.updateLead(id, patch);
+});
+
+route('GET', '/api/followups', async () => {
+  const closed = ['won', 'not-interested', 'do-not-contact'];
+  const leads = (await store.listAllLeads()).filter((l) => l.followUpAt && l.followUpAt <= today() && !closed.includes(l.status));
+  return leads.sort((a, b) => a.followUpAt.localeCompare(b.followUpAt));
+});
+
+route('GET', '/api/pipeline', async () => (await store.listAllLeads()).filter((l) => l.status !== 'new' || l.shareViews));
 
 route('GET', '/api/export.csv', async ({ url }) => {
   const sid = url.searchParams.get('search');
@@ -204,6 +276,26 @@ export async function handler(req, res) {
   const url = new URL(req.url, 'http://localhost');
   if (process.env.VERCEL && !APP_PASSWORD) {
     return send(res, 503, 'Set the APP_PASSWORD environment variable in Vercel, then redeploy. Without it, anyone could use this app.', 'text/plain; charset=utf-8');
+  }
+  // Public audit pages: no password, unguessable link.
+  const share = url.pathname.match(/^\/r\/([\w-]{10,40})$/);
+  if (share && req.method === 'GET') {
+    try {
+      const id = await store.leadIdForShare(share[1]);
+      const lead = id && await store.getLead(id);
+      if (!lead || lead.status === 'do-not-contact') return send(res, 404, 'Page introuvable', 'text/plain; charset=utf-8');
+      if (!url.searchParams.has('preview')) {
+        await store.updateLead(lead.id, {
+          shareViews: (lead.shareViews || 0) + 1, lastViewedAt: new Date().toISOString(),
+          ...(lead.shareViews ? {} : withActivity(lead, 'viewed', 'Opened the audit page')),
+        });
+      }
+      res.setHeader('x-robots-tag', 'noindex');
+      return send(res, 200, renderReport(lead), 'text/html; charset=utf-8');
+    } catch (e) {
+      console.error(e);
+      return send(res, 500, 'Erreur', 'text/plain; charset=utf-8');
+    }
   }
   if (!authorized(req)) {
     res.writeHead(401, { 'www-authenticate': 'Basic realm="Local Prospector", charset="UTF-8"', 'content-type': 'text/plain' });

@@ -32,7 +32,7 @@ password covers everything. Each website audit is its own request, run 3 at a ti
    project. That sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Without it, leads are kept in `/tmp` and lost often.
 3. **Environment variables** (Settings → Environment Variables):
    - `APP_PASSWORD` (required): the browser asks for it. The user name is `admin` unless you set `APP_USER`.
-   - `PAGESPEED_API_KEY` (recommended), and optionally `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `MY_NAME`, `MY_CITY`, `MY_PHONE`.
+   - `PAGESPEED_API_KEY` (recommended), and optionally `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `MY_NAME`, `MY_CITY`, `MY_PHONE`, `MY_EMAIL`.
 4. **Deploy** (or Redeploy after changing variables).
 
 Notes:
@@ -74,6 +74,19 @@ If a criterion can't be measured (for example the PageSpeed quota is used up), t
 a voicemail and a follow-up email. "Listen" reads the opener aloud with your browser's French voice.
 With an Anthropic key, Claude writes it from the audit; without one, a built-in French template is used.
 
+**Reach out (nothing is ever sent automatically):**
+- Contact details are collected from each website (home, contact and legal pages): emails, phones, social links.
+- "Email in Outlook" opens a ready-to-send email in Outlook.com (Hotmail); "Mail app", "SMS" and "Call" open your own apps.
+  The text comes from the pitch (Claude or template) and links to the prospect's audit page.
+- Opening one of them logs it, moves the lead to "Contacted" and sets a follow-up in 3 days (`FOLLOW_UP_DAYS`).
+
+**Audit page for the prospect:** each lead gets a private, unguessable link (`/r/…`, no password, not indexed by Google)
+showing their grade, what's wrong and what a good site brings, with your phone and email (`MY_PHONE`, `MY_EMAIL`).
+When they open it, the lead shows "Opened your audit": the best moment to call. "Preview" doesn't count as a view.
+
+**Pipeline:** the "Pipeline" button opens a board of every lead you're working (to call → contacted → interested →
+meeting → won), with a "Follow up today" column. Drag cards to change status. Each lead keeps a history of what happened.
+
 **Export CSV** sorts leads by score (opens in Excel or Google Sheets).
 
 ## Data sources
@@ -94,7 +107,7 @@ All optional.
 - **ANTHROPIC_API_KEY**: better pitch scripts. Set `LLM_VIBE_CHECK=1` to also ask Claude about borderline "vibe coded" sites.
   The default model is `claude-opus-5-5`; a pitch costs a cent or two.
 - **GOOGLE_PLACES_API_KEY**: needs a Google Cloud billing account. Watch the free monthly caps.
-- **MY_NAME, MY_CITY, MY_PHONE, MY_OFFER**: fill your details into the scripts.
+- **MY_NAME, MY_CITY, MY_PHONE, MY_EMAIL, MY_OFFER**: fill your details into the scripts and the audit page.
 
 ## Rules for prospecting in France
 
@@ -108,7 +121,7 @@ All optional.
 ## Development
 
 ```bash
-npm test        # 17 tests with fake websites, fake Overpass and fake register API
+npm test        # 19 tests with fake websites, fake Overpass and fake register API
 npm run dev     # restart on file changes
 ```
 
@@ -119,6 +132,5 @@ Data is stored in `data/leads.json` locally, or in Redis (Upstash) when `KV_REST
 ## Ideas for next versions
 
 - Voice pitch in your own voice (ElevenLabs voice clone) to send as an audio message.
-- One-page audit report per business to send with the follow-up email.
 - Before/after mockup of their homepage.
 - Google Business Profile reviews and photos count as extra signals.
