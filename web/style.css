@@ -123,3 +123,6 @@ pre.msg { white-space: pre-wrap; font: 13px/1.5 inherit; background: var(--bg); 
 .board .due-col { border-color: var(--c-no-website); }
 .card-lead { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; cursor: grab; font-size: 13px; }
 .card-lead:hover { border-color: var(--accent); }
+.compose label { display: block; margin: 6px 0; }
+.compose input, .compose textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.compose textarea { resize: vertical; }

@@ -92,3 +92,29 @@ test('outreach, audit page, follow-ups and pipeline', async () => {
   assert.equal((await j(`/api/leads/${id2}/outreach`, { method: 'POST', body: '{}' })).status, 409);
   assert.equal((await fetch(base + new URL(o2.body.shareUrl).pathname)).status, 404);
 });
+
+test('send email from the app: needs confirm, sends via SMTP transport, logs it', async () => {
+  const { setTransportForTests } = await import('../lib/mailer.js');
+  const store = await import('../lib/store.js');
+  await store.upsertLeads([{ id: 'osm:node/3', source: 'osm', name: 'Garage Petit', category: 'car_repair', lat: 45.9, lon: 6.1 }]);
+  const sent = [];
+  setTransportForTests({ sendMail: async (m) => { sent.push(m); return { messageId: '<x@test>' }; } });
+  const url = '/api/leads/' + encodeURIComponent('osm:node/3') + '/send-email';
+  const msg = { to: 'durand@example.org', subject: 'Votre site', body: 'Bonjour' };
+  let r = await fetch(base + url, { method: 'POST', headers: auth, body: JSON.stringify(msg) });
+  assert.equal(r.status, 400); // no confirm
+  r = await fetch(base + url, { method: 'POST', headers: auth, body: JSON.stringify({ ...msg, to: 'not-an-email', confirm: true }) });
+  assert.equal(r.status, 400);
+  assert.equal(sent.length, 0);
+  r = await fetch(base + url, { method: 'POST', headers: auth, body: JSON.stringify({ ...msg, confirm: true }) });
+  assert.equal(r.status, 200);
+  const lead = await r.json();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, 'durand@example.org');
+  assert.equal(sent[0].subject, 'Votre site');
+  assert.equal(lead.email, 'durand@example.org');
+  assert.equal(lead.status, 'contacted');
+  assert.ok(lead.followUpAt);
+  assert.match(lead.activity[0].text, /Email sent to durand@example.org/);
+  setTransportForTests(null);
+});

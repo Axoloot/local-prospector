@@ -302,14 +302,43 @@ async function fillOutreach(l) {
     <button class="ghost" id="copyLink">Copy audit link</button>
     <a class="btn ghost" href="${esc(shareUrl)}?preview" target="_blank" rel="noopener">Preview audit page</a>
     ${email.to ? '' : '<div class="muted" style="width:100%">No email known yet: add one above or find it on their social page.</div>'}
+    ${state.config.sendFrom ? `<details class="compose" style="width:100%"${email.to ? ' open' : ''}><summary><b>Send from ${esc(state.config.sendFrom)}</b></summary>
+      <label>To <input id="cmpTo" type="email" value="${esc(email.to || '')}" placeholder="contact@their-business.fr"></label>
+      <label>Subject <input id="cmpSubject" value="${esc(email.subject)}"></label>
+      <label>Message <textarea id="cmpBody" rows="12">${esc(email.body)}</textarea></label>
+      <button id="cmpSend">Send email</button> <span class="muted" id="cmpStatus">Nothing is sent until you click and confirm.</span>
+    </details>` : ''}
     <details style="width:100%"><summary class="muted">Show the messages</summary>
       <pre class="msg">Objet : ${esc(email.subject)}\n\n${esc(email.body)}</pre><pre class="msg">${esc(sms.body)}</pre></details>`;
   for (const a of box.querySelectorAll('[data-log]')) {
     a.addEventListener('click', () => logActivity(l.id, a.dataset.log));
   }
+  const send = $('#cmpSend');
+  if (send) send.onclick = () => sendEmail(l.id);
   $('#copyLink').onclick = async () => {
     try { await navigator.clipboard.writeText(shareUrl); $('#copyLink').textContent = 'Copied'; } catch { banner(shareUrl); }
   };
+}
+
+async function sendEmail(id) {
+  const to = $('#cmpTo').value.trim();
+  const subject = $('#cmpSubject').value.trim();
+  const body = $('#cmpBody').value;
+  if (!to || !subject || !body.trim()) return banner('Fill in To, Subject and Message first.');
+  if (!confirm(`Send this email to ${to} from ${state.config.sendFrom}?`)) return;
+  const btn = $('#cmpSend'), status = $('#cmpStatus');
+  btn.disabled = true; status.textContent = 'Sending…';
+  try {
+    const updated = await api(`/api/leads/${encodeURIComponent(id)}/send-email`, {
+      method: 'POST', body: JSON.stringify({ to, subject, body, confirm: true }),
+    });
+    replaceLead(updated);
+    status.textContent = `Sent to ${to}. Follow-up set.`;
+    redrawSoon();
+  } catch (e) {
+    status.textContent = '';
+    banner(`Not sent: ${e.message}`);
+  } finally { btn.disabled = false; }
 }
 
 async function logActivity(id, type) {

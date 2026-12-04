@@ -16,6 +16,7 @@ import { toCSV } from './lib/csv.js';
 import { buildOutreach } from './lib/outreach.js';
 import { renderReport } from './lib/report.js';
 import { chainOf } from './lib/chains.js';
+import { sendEmail, smtpConfig } from './lib/mailer.js';
 
 // Flag chains on read too, so leads saved before chain detection existed are flagged.
 const annotate = (l) => { const chain = chainOf(l); return chain ? { ...l, chain } : l; };
@@ -108,6 +109,7 @@ const route = (method, pattern, handler) => routes.push({ method, re: new RegExp
 
 route('GET', '/api/config', () => ({
   storage: store.backend,
+  sendFrom: smtpConfig()?.from || null,
   serverless: !!process.env.VERCEL,
   sirene: (process.env.COUNTRY_CODES ?? 'fr') === 'fr',
   categories: Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [k, v.label])),
@@ -242,6 +244,22 @@ route('POST', '/api/leads/:id/activity', async ({ params, body }) => {
   }
   if (type !== 'note' && !lead.followUpAt) patch.followUpAt = inDays(Number(process.env.FOLLOW_UP_DAYS || 3));
   return store.updateLead(id, patch);
+});
+
+// Send one reviewed email from the user's own mailbox (OVH SMTP). Only on an explicit click.
+route('POST', '/api/leads/:id/send-email', async ({ params, body }) => {
+  const id = decodeURIComponent(params.id);
+  const lead = await store.getLead(id);
+  if (!lead) throw Object.assign(new Error('Lead not found'), { status: 404 });
+  if (lead.status === 'do-not-contact') throw Object.assign(new Error('This business asked not to be contacted'), { status: 409 });
+  if (body.confirm !== true) throw Object.assign(new Error('Confirmation required'), { status: 400 });
+  const to = String(body.to || '').trim();
+  const sent = await sendEmail({ to, subject: String(body.subject || ''), body: String(body.body || '') });
+  const patch = withActivity(lead, 'email', `Email sent to ${to} from ${sent.from}: ${String(body.subject).slice(0, 80)}`);
+  if (!lead.email) patch.email = to;
+  if (['new', 'to-call'].includes(lead.status)) Object.assign(patch, { status: 'contacted', contactedAt: lead.contactedAt || new Date().toISOString() });
+  if (!lead.followUpAt) patch.followUpAt = inDays(Number(process.env.FOLLOW_UP_DAYS || 3));
+  return annotate(await store.updateLead(id, patch));
 });
 
 route('GET', '/api/followups', async () => {
