@@ -291,20 +291,119 @@ route('GET', '/api/export.csv', async ({ url }) => {
   return { __csv: toCSV(leads.filter((l) => l.status !== 'do-not-contact')) };
 });
 
-// ---------- password protection ----------
-// Set APP_PASSWORD to protect the whole app (browser login prompt). Required in production,
-// so a public deployment can't be used by strangers to burn your API quotas or read your leads.
+// ---------- login ----------
+// Set APP_PASSWORD to protect the whole app. Required in production, so a public deployment can't be
+// used by strangers to burn your API quotas or read your leads. You sign in once on /login and stay
+// signed in for 30 days (signed, HttpOnly cookie). Changing APP_PASSWORD signs out every device.
 const APP_USER = process.env.APP_USER || 'admin';
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
+const SESSION_DAYS = Number(process.env.SESSION_DAYS || 30);
+const COOKIE = 'lp_session';
+const sessionKey = () => crypto.createHash('sha256').update(`lp-session:${process.env.SESSION_SECRET || ''}:${APP_PASSWORD}`).digest();
+const sign = (v) => crypto.createHmac('sha256', sessionKey()).update(v).digest('base64url');
+const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+
+function newSession() {
+  const v = `${Date.now() + SESSION_DAYS * 864e5}.${crypto.randomBytes(9).toString('base64url')}`;
+  return `${v}.${sign(v)}`;
+}
+
+function validSession(token) {
+  const m = /^(\d+)\.([\w-]+)\.([\w-]+)$/.exec(token || '');
+  return !!m && Number(m[1]) > Date.now() && same(m[3], sign(`${m[1]}.${m[2]}`));
+}
+
+function cookies(req) {
+  return Object.fromEntries((req.headers.cookie || '').split(/;\s*/).filter(Boolean).map((c) => {
+    const i = c.indexOf('=');
+    return [c.slice(0, i), decodeURIComponent(c.slice(i + 1))];
+  }));
+}
 
 export function authorized(req) {
   if (!APP_PASSWORD) return true;
+  if (validSession(cookies(req)[COOKIE])) return true;
+  // Scripts can still use HTTP Basic auth (user APP_USER, default "admin").
   const [scheme, value] = (req.headers.authorization || '').split(' ');
   if (scheme !== 'Basic' || !value) return false;
-  const [user, ...rest] = Buffer.from(value, 'base64').toString().split(':');
-  const a = Buffer.from(`${user}:${rest.join(':')}`);
-  const b = Buffer.from(`${APP_USER}:${APP_PASSWORD}`);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  return same(Buffer.from(value, 'base64').toString(), `${APP_USER}:${APP_PASSWORD}`);
+}
+
+// Slow down password guessing: 8 failed attempts per IP per 15 minutes.
+const attempts = new Map();
+function tooManyAttempts(ip) {
+  const now = Date.now();
+  const a = (attempts.get(ip) || []).filter((t) => now - t < 15 * 60e3);
+  attempts.set(ip, a);
+  return a.length >= 8;
+}
+
+function clientIp(req) {
+  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+}
+
+function cookieHeader(req, value, maxAge) {
+  const secure = (req.headers['x-forwarded-proto'] || '').startsWith('https') || process.env.VERCEL ? '; Secure' : '';
+  return `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+}
+
+async function readForm(req) {
+  let raw = '';
+  for await (const chunk of req) { raw += chunk; if (raw.length > 1e4) throw new Error('Body too large'); }
+  if ((req.headers['content-type'] || '').includes('application/json')) return JSON.parse(raw || '{}');
+  return Object.fromEntries(new URLSearchParams(raw));
+}
+
+function loginPage(error = '') {
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>Sign in · Local Prospector</title>
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#1d2329;--muted:#67717c;--line:#dfe3e8;--accent:#2457d6;--err:#c92a2a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1216;--card:#181d23;--text:#e6e9ed;--muted:#9aa4ae;--line:#2b323a;--accent:#6b93ff;--err:#ff8787}}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+form{width:100%;max-width:360px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px;box-shadow:0 10px 30px rgba(0,0,0,.06)}
+.logo{width:44px;height:44px;border-radius:12px;background:var(--accent);color:#fff;display:grid;place-items:center;font-weight:800;font-size:20px;margin-bottom:14px}
+h1{font-size:22px;margin:0 0 4px}p{margin:0 0 20px;color:var(--muted);font-size:14px}
+label{display:block;font-size:14px;font-weight:600;margin-bottom:6px}
+.pw{position:relative}input{width:100%;font:inherit;padding:11px 44px 11px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit}
+input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:transparent}
+.eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;color:var(--muted);cursor:pointer;padding:6px;font-size:13px}
+button[type=submit]{width:100%;margin-top:16px;padding:12px;border:0;border-radius:10px;background:var(--accent);color:#fff;font:600 16px/1 inherit;cursor:pointer}
+.err{color:var(--err);font-size:14px;margin:10px 0 0}
+</style></head><body>
+<form method="post" action="/login">
+  <div class="logo">LP</div>
+  <h1>Local Prospector</h1>
+  <p>Sign in to see your leads.</p>
+  <label for="pw">Password</label>
+  <div class="pw"><input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
+  <button class="eye" type="button" onclick="const i=document.getElementById('pw');i.type=i.type==='password'?'text':'password';this.textContent=i.type==='password'?'Show':'Hide'">Show</button></div>
+  ${error ? `<div class="err" role="alert">${esc(error)}</div>` : ''}
+  <button type="submit">Sign in</button>
+</form></body></html>`;
+}
+
+async function handleLogin(req, res, url) {
+  if (url.pathname === '/logout') {
+    res.writeHead(303, { location: '/login', 'set-cookie': cookieHeader(req, '', 0) });
+    return res.end();
+  }
+  if (req.method === 'GET') {
+    if (!APP_PASSWORD || authorized(req)) { res.writeHead(303, { location: '/' }); return res.end(); }
+    return send(res, 200, loginPage(), 'text/html; charset=utf-8');
+  }
+  const ip = clientIp(req);
+  if (tooManyAttempts(ip)) return send(res, 429, loginPage('Too many attempts. Try again in 15 minutes.'), 'text/html; charset=utf-8');
+  const form = await readForm(req).catch(() => ({}));
+  if (!APP_PASSWORD || !same(form.password || '', APP_PASSWORD)) {
+    attempts.get(ip).push(Date.now());
+    await new Promise((r) => setTimeout(r, 400));
+    return send(res, 401, loginPage('Wrong password.'), 'text/html; charset=utf-8');
+  }
+  attempts.delete(ip);
+  res.writeHead(303, { location: '/', 'set-cookie': cookieHeader(req, newSession(), SESSION_DAYS * 86400), 'cache-control': 'no-store' });
+  return res.end();
 }
 
 // ---------- server ----------
@@ -346,9 +445,11 @@ export async function handler(req, res) {
       return send(res, 500, 'Erreur', 'text/plain; charset=utf-8');
     }
   }
+  if (url.pathname === '/login' || url.pathname === '/logout') return handleLogin(req, res, url);
   if (!authorized(req)) {
-    res.writeHead(401, { 'www-authenticate': 'Basic realm="Local Prospector", charset="UTF-8"', 'content-type': 'text/plain' });
-    return res.end('Password required');
+    if (url.pathname.startsWith('/api/')) return send(res, 401, { error: 'Signed out', login: '/login' });
+    res.writeHead(303, { location: '/login', 'cache-control': 'no-store' });
+    return res.end();
   }
   if (!url.pathname.startsWith('/api/')) return serveStatic(req, res, url.pathname);
   const r = routes.find((x) => x.method === req.method && x.re.test(url.pathname));

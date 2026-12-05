@@ -31,7 +31,7 @@ password covers everything. Each website audit is its own request, run 3 at a ti
 2. **Add a database:** in the project, Storage → Marketplace → **Upstash for Redis** (free tier) → connect it to the
    project. That sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Without it, leads are kept in `/tmp` and lost often.
 3. **Environment variables** (Settings → Environment Variables):
-   - `APP_PASSWORD` (required): the browser asks for it. The user name is `admin` unless you set `APP_USER`.
+   - `APP_PASSWORD` (required): you sign in on a login page and stay signed in for 30 days on that device (`SESSION_DAYS` to change it). Changing the password signs out every device. Scripts can still use HTTP Basic auth with user `admin`.
    - `PAGESPEED_API_KEY` (recommended), and optionally `ANTHROPIC_API_KEY`, `GOOGLE_PLACES_API_KEY`, `MY_NAME`, `MY_CITY`, `MY_PHONE`, `MY_EMAIL`.
 4. **Deploy** (or Redeploy after changing variables).
 
